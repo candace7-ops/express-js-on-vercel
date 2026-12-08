@@ -506,7 +506,7 @@ app.get("/api/ai-status", async (_req, res) => {
 app.post("/api/create-checkout-session", jsonBody, async (req, res) => {
   try {
     const browserId = getOrSetBrowserId(req, res);
-
+const cookies = req.headers.cookie || "";
     if (!process.env.STRIPE_SECRET_KEY) return res.status(500).json({ error: "STRIPE_SECRET_KEY not set" });
     if (!process.env.STRIPE_PRICE_ID) return res.status(500).json({ error: "STRIPE_PRICE_ID not set" });
     if (!process.env.APP_URL) return res.status(500).json({ error: "APP_URL not set" });
@@ -520,6 +520,11 @@ app.post("/api/create-checkout-session", jsonBody, async (req, res) => {
     });
 
     return res.json({ url: session.url });
+    debug: {
+  hasCookieHeader: !!cookies,
+  cookieHeaderHasSsId: cookies.includes("ss_id="),
+  browserId
+},
   } catch (err) {
     console.error("create-checkout-session error:", err);
     return res.status(500).json({ error: "Failed to create checkout session" });
