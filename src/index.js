@@ -506,6 +506,7 @@ app.get("/api/ai-status", async (_req, res) => {
 app.post("/api/create-checkout-session", jsonBody, async (req, res) => {
   try {
     const browserId = getOrSetBrowserId(req, res);
+    res.setHeader("X-SS-BrowserId", browserId);
 const cookies = req.headers.cookie || "";
     if (!process.env.STRIPE_SECRET_KEY) return res.status(500).json({ error: "STRIPE_SECRET_KEY not set" });
     if (!process.env.STRIPE_PRICE_ID) return res.status(500).json({ error: "STRIPE_PRICE_ID not set" });
