@@ -20,7 +20,7 @@ const webhookRawBody = express.raw({ type: "application/json" });
 const jsonBody = express.json();
 
 // Change on deploy to verify the running build
-const BUILD_ID = "CLEAN-INDEX-3PARTS-2026-12-08-01";
+const BUILD_ID = "INDEX-FAST-CACHE-STRIPE-PAYWALL-2026-12-08-02";
 
 // Stripe (server-side)
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || "");
@@ -38,6 +38,14 @@ app.get("/healthz", (_req, res) => {
     status: "ok",
     buildId: BUILD_ID,
     timestamp: new Date().toISOString()
+  });
+});
+
+// Optional: frontend can read this to render footer text, etc.
+app.get("/api/config", (_req, res) => {
+  res.json({
+    buildId: BUILD_ID,
+    footerText: "© 2025–2026 StockSpade. All rights reserved."
   });
 });
 
@@ -81,7 +89,6 @@ function getOrSetBrowserId(req, res) {
       (req.headers["x-forwarded-proto"] || "").includes("https") ||
       req.secure === true;
 
-    // Only set "Secure" when HTTPS is actually used
     const securePart = isHttps ? "; Secure" : "";
 
     res.setHeader(
@@ -102,40 +109,12 @@ function redditSearchUrl(ticker) {
 function simpleSentimentLabel(text) {
   const t = (text || "").toLowerCase();
   const pos = [
-    "beat",
-    "beats",
-    "up",
-    "surge",
-    "soar",
-    "rally",
-    "bull",
-    "bullish",
-    "buy",
-    "upgrade",
-    "record",
-    "profit",
-    "growth",
-    "strong",
-    "tops",
-    "raises"
+    "beat","beats","up","surge","soar","rally","bull","bullish","buy","upgrade",
+    "record","profit","growth","strong","tops","raises"
   ];
   const neg = [
-    "miss",
-    "misses",
-    "down",
-    "drop",
-    "plunge",
-    "bear",
-    "bearish",
-    "sell",
-    "downgrade",
-    "cut",
-    "lawsuit",
-    "probe",
-    "risk",
-    "weak",
-    "falls",
-    "warning"
+    "miss","misses","down","drop","plunge","bear","bearish","sell","downgrade","cut",
+    "lawsuit","probe","risk","weak","falls","warning"
   ];
 
   let score = 0;
@@ -217,7 +196,6 @@ function httpsRequestText(
       }
     );
 
-    // Hard timeout so Vercel doesn't hang for 300 seconds
     req.setTimeout(timeoutMs, () => {
       req.destroy(new Error(`Timeout after ${timeoutMs}ms for ${u.hostname}${u.pathname}`));
     });
@@ -300,6 +278,7 @@ HEADLINES (JSON):
 ${JSON.stringify(top, null, 2)}
 `;
 }
+
 // ---------- Vertex auth + Gemini (Google Cloud) ----------
 function readServiceAccountFromEnv() {
   const raw = process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON;
@@ -381,11 +360,7 @@ async function geminiBriefFromVertex({ ticker, headlines, sentimentLabel }) {
   const location = process.env.GOOGLE_CLOUD_LOCATION || "global";
 
   if (!projectId) {
-    return {
-      ok: false,
-      brief: null,
-      note: "Missing project id (set GOOGLE_CLOUD_PROJECT or include project_id in creds JSON)"
-    };
+    return { ok: false, brief: null, note: "Missing project id (set GOOGLE_CLOUD_PROJECT or include project_id in creds JSON)" };
   }
 
   const tok = await getGoogleAccessToken();
@@ -421,17 +396,13 @@ async function geminiBriefFromVertex({ ticker, headlines, sentimentLabel }) {
     });
 
     const cand0 = j?.candidates?.[0];
-
     const brief =
       (cand0?.content?.parts || []).map((p) => p?.text || "").join("").trim() ||
       (typeof cand0?.content?.text === "string" ? cand0.content.text.trim() : "") ||
       (typeof cand0?.text === "string" ? cand0.text.trim() : "") ||
       (typeof cand0?.output === "string" ? cand0.output.trim() : "");
 
-    if (!brief) {
-      return { ok: false, brief: null, note: "Vertex Gemini returned empty/unrecognized response shape" };
-    }
-
+    if (!brief) return { ok: false, brief: null, note: "Vertex Gemini returned empty/unrecognized response shape" };
     return { ok: true, brief, note: `Vertex Gemini generated (${model})` };
   } catch (e) {
     return { ok: false, brief: null, note: redactSecrets(`Vertex Gemini error: ${String(e?.message || e)}`) };
@@ -502,187 +473,4 @@ app.get("/api/ai-status", async (_req, res) => {
   }
 });
 
-// ---------- Stripe (create Checkout session) ----------
-app.post("/api/create-checkout-session", jsonBody, async (req, res) => {
-  try {
-    const browserId = getOrSetBrowserId(req, res);
-
-    if (!process.env.STRIPE_SECRET_KEY) return res.status(500).json({ error: "STRIPE_SECRET_KEY not set" });
-    if (!process.env.STRIPE_PRICE_ID) return res.status(500).json({ error: "STRIPE_PRICE_ID not set" });
-    if (!process.env.APP_URL) return res.status(500).json({ error: "APP_URL not set" });
-
-    const session = await stripe.checkout.sessions.create({
-      mode: "subscription",
-      client_reference_id: browserId,
-      line_items: [{ price: process.env.STRIPE_PRICE_ID, quantity: 1 }],
-      success_url: `${process.env.APP_URL}/?paid=1`,
-      cancel_url: `${process.env.APP_URL}/?canceled=1`
-    });
-
-    return res.json({ url: session.url });
-  } catch (err) {
-    console.error("create-checkout-session error:", err);
-    return res.status(500).json({ error: "Failed to create checkout session" });
-  }
-});
-
-// ---------- Stripe webhook ----------
-app.post("/api/stripe-webhook", webhookRawBody, async (req, res) => {
-  let event;
-
-  try {
-    const sig = req.headers["stripe-signature"];
-    event = stripe.webhooks.constructEvent(req.body, sig, process.env.STRIPE_WEBHOOK_SECRET);
-  } catch (err) {
-    console.error("Webhook signature verification failed:", err?.message || err);
-    return res.status(400).send("Webhook Error");
-  }
-
-  try {
-    if (event.type === "checkout.session.completed") {
-      const session = event.data.object;
-      const browserId = session.client_reference_id;
-      const customerId = session.customer;
-
-      if (browserId) await kv.set(`ss:paid_browser:${browserId}`, "1");
-      if (customerId) await kv.set(`ss:paid_customer:${customerId}`, "1");
-    }
-
-    return res.json({ received: true });
-  } catch (err) {
-    console.error("Webhook handler error:", err);
-    return res.status(500).send("Webhook handler failed");
-  }
-});
-// ---------- API ----------
-app.get("/api/brief", async (req, res) => {
-  // Always read ticker first (used for cache key + validations)
-  const ticker = String(req.query.ticker || "").trim().toUpperCase();
-  if (!ticker) return res.status(400).json({ error: "Missing ticker. Use ?ticker=AAPL" });
-
-  // Identify browser (cookie)
-  const browserId = getOrSetBrowserId(req, res);
-
-  // If paid, skip free limit (KV errors should NOT break the endpoint)
-  let isPaid = false;
-  try {
-    isPaid = String(await kv.get(`ss:paid_browser:${browserId}`)) === "1";
-  } catch (e) {
-    console.error("KV get (paid) failed:", e?.message || e);
-    isPaid = false;
-  }
-
-  if (!isPaid) {
-    // Free limit: 3 per UTC day (KV-backed)
-    try {
-      const day = todayKeyUTC();
-      const counterKey = `ss:freecount:${day}:${browserId}`;
-
-      // Atomic increment in Redis
-      const used = await kv.incr(counterKey);
-
-      // Set TTL only when key is first created
-      if (used === 1) {
-        await kv.expire(counterKey, 60 * 60 * 24 * 2); // 48h
-      }
-
-      if (used > 3) {
-        // Create a Stripe checkout session immediately and return the URL.
-        // (Frontend must redirect to checkoutUrl)
-        try {
-          if (!process.env.STRIPE_SECRET_KEY) throw new Error("STRIPE_SECRET_KEY not set");
-          if (!process.env.STRIPE_PRICE_ID) throw new Error("STRIPE_PRICE_ID not set");
-          if (!process.env.APP_URL) throw new Error("APP_URL not set");
-
-          const session = await stripe.checkout.sessions.create({
-            mode: "subscription",
-            client_reference_id: browserId,
-            line_items: [{ price: process.env.STRIPE_PRICE_ID, quantity: 1 }],
-            success_url: `${process.env.APP_URL}/?paid=1`,
-            cancel_url: `${process.env.APP_URL}/?canceled=1`
-          });
-
-          return res.status(402).json({
-            paywall: true,
-            checkoutUrl: session.url,
-            message: "Free limit reached (3/day)."
-          });
-        } catch (e) {
-          console.error("Paywall checkout create failed:", e?.message || e);
-          return res.status(402).json({
-            paywall: true,
-            message: "Free limit reached (3/day)."
-          });
-        }
-      }
-    } catch (e) {
-      console.error("KV free-limit failed:", e?.message || e);
-      // If KV is temporarily down, do not block the request.
-    }
-  }
-
-  const now = new Date().toISOString();
-
-  let headlines = [];
-  let sentiment = { label: "Neutral", score: 0 };
-
-  try {
-    const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(
-      `${ticker} stock`
-    )}&hl=en-US&gl=US&ceid=US:en`;
-
-    const xml = await httpsRequestText(rssUrl, { timeoutMs: 15_000 });
-    headlines = extractRssItems(xml, 8);
-
-    const headlineText = headlines.map((h) => h.title).join(" • ");
-    sentiment = simpleSentimentLabel(headlineText);
-  } catch (e) {
-    console.error("RSS fetch failed:", e?.message || e);
-  }
-
-  const topTitles = headlines.slice(0, 4).map((h) => h.title);
-  const fallbackBrief30s =
-    `30-second brief for ${ticker}:\n` +
-    `- Tone: ${sentiment.label} (headline-based)\n` +
-    (topTitles.length ? topTitles.map((t) => `- ${t}`).join("\n") : `- No major headlines found.`);
-
-  // Try Vertex first; if it fails, fall back to API-key Gemini; if that fails, use fallback brief.
-  let gem = await geminiBriefFromVertex({
-    ticker,
-    headlines,
-    sentimentLabel: sentiment.label
-  });
-
-  if (!gem.ok) {
-    const vertexNote = gem.note;
-    const fallback = await geminiBriefFromApiKey({
-      ticker,
-      headlines,
-      sentimentLabel: sentiment.label
-    });
-    gem = fallback.ok ? fallback : { ...fallback, note: vertexNote };
-  }
-
-  const brief30s = gem.ok ? gem.brief : fallbackBrief30s;
-
-  return res.json({
-    buildId: BUILD_ID,
-    ticker,
-    generatedAt: now,
-    brief30s,
-    sentiment,
-    ai: {
-      provider: gem.ok ? (gem.note?.startsWith("Vertex") ? "vertex-gemini" : "gemini") : "none",
-      used: gem.ok,
-      note: gem.note
-    },
-    reddit: {
-      status: "link-only",
-      searchUrl: redditSearchUrl(ticker),
-      note: "Reddit often blocks server-to-server requests (403). This demo provides a reliable Reddit search link."
-    },
-    headlines
-  });
-});
-
-export default app;
+// ---------- Stripe (create Checkout session)
