@@ -73,14 +73,23 @@ function todayKeyUTC() {
 function getOrSetBrowserId(req, res) {
   const cookies = parseCookies(req);
   let id = cookies.ss_id;
+
   if (!id) {
     id = newId();
-    // NOTE: "Secure" requires HTTPS (fine on Vercel production).
+
+    const isHttps =
+      (req.headers["x-forwarded-proto"] || "").includes("https") ||
+      req.secure === true;
+
+    // Only set "Secure" when HTTPS is actually used
+    const securePart = isHttps ? "; Secure" : "";
+
     res.setHeader(
       "Set-Cookie",
-      `ss_id=${encodeURIComponent(id)}; Path=/; Max-Age=31536000; SameSite=Lax; Secure`
+      `ss_id=${encodeURIComponent(id)}; Path=/; Max-Age=31536000; SameSite=Lax${securePart}`
     );
   }
+
   return id;
 }
 
