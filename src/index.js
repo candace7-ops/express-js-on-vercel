@@ -15,16 +15,17 @@ const app = express();
 // Stripe webhook needs raw body (do not use express.json() for this route)
 const webhookRawBody = express.raw({ type: "application/json" });
 
-// IMPORTANT: Do NOT use app.use(express.json()) globally, because it breaks Stripe webhook signature verification on Vercel.
+// IMPORTANT: Do NOT use app.use(express.json()) globally (breaks Stripe webhook signature verification).
 // Apply JSON parsing only to routes that need it.
 const jsonBody = express.json();
 
 // Change on deploy to verify the running build
-const BUILD_ID = "STRIPE-PAYWALL-CHECKOUTURL-2026-12-08-01";
+const BUILD_ID = "CLEAN-INDEX-3PARTS-2026-12-08-01";
 
 // Stripe (server-side)
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || "");
 
+// Static site
 const PUBLIC_DIR = path.join(__dirname, "..", "public");
 app.use(express.static(PUBLIC_DIR));
 
@@ -74,6 +75,7 @@ function getOrSetBrowserId(req, res) {
   let id = cookies.ss_id;
   if (!id) {
     id = newId();
+    // NOTE: "Secure" requires HTTPS (fine on Vercel production).
     res.setHeader(
       "Set-Cookie",
       `ss_id=${encodeURIComponent(id)}; Path=/; Max-Age=31536000; SameSite=Lax; Secure`
@@ -90,7 +92,6 @@ function redditSearchUrl(ticker) {
 
 function simpleSentimentLabel(text) {
   const t = (text || "").toLowerCase();
-
   const pos = [
     "beat",
     "beats",
@@ -152,13 +153,7 @@ function redactSecrets(str) {
 
 function httpsRequestText(
   url,
-  {
-    method = "GET",
-    headers = {},
-    body = null,
-    maxRedirects = 3,
-    timeoutMs = 25_000
-  } = {}
+  { method = "GET", headers = {}, body = null, maxRedirects = 3, timeoutMs = 25_000 } = {}
 ) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
@@ -169,7 +164,7 @@ function httpsRequestText(
         hostname: u.hostname,
         path: u.pathname + u.search,
         headers: {
-          "User-Agent": "StockSpadeDemo/1.0 (hackathon demo)",
+          "User-Agent": "StockSpade/1.0",
           Accept: "*/*",
           ...headers
         }
@@ -215,9 +210,7 @@ function httpsRequestText(
 
     // Hard timeout so Vercel doesn't hang for 300 seconds
     req.setTimeout(timeoutMs, () => {
-      req.destroy(
-        new Error(`Timeout after ${timeoutMs}ms for ${u.hostname}${u.pathname}`)
-      );
+      req.destroy(new Error(`Timeout after ${timeoutMs}ms for ${u.hostname}${u.pathname}`));
     });
 
     req.on("error", reject);
@@ -298,7 +291,6 @@ HEADLINES (JSON):
 ${JSON.stringify(top, null, 2)}
 `;
 }
-
 // ---------- Vertex auth + Gemini (Google Cloud) ----------
 function readServiceAccountFromEnv() {
   const raw = process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON;
@@ -334,19 +326,10 @@ function signJwtRS256({ header, payload, privateKeyPem }) {
 
 async function getGoogleAccessToken() {
   const sa = readServiceAccountFromEnv();
-  if (!sa)
-    return {
-      ok: false,
-      token: null,
-      note: "GOOGLE_APPLICATION_CREDENTIALS_JSON not set"
-    };
+  if (!sa) return { ok: false, token: null, note: "GOOGLE_APPLICATION_CREDENTIALS_JSON not set" };
 
   if (!sa.client_email || !sa.private_key) {
-    return {
-      ok: false,
-      token: null,
-      note: "Service account JSON missing client_email/private_key"
-    };
+    return { ok: false, token: null, note: "Service account JSON missing client_email/private_key" };
   }
 
   const nowSec = Math.floor(Date.now() / 1000);
@@ -376,16 +359,10 @@ async function getGoogleAccessToken() {
       timeoutMs: 20_000
     });
     const j = JSON.parse(txt);
-    if (!j.access_token) {
-      return { ok: false, token: null, note: "No access_token in token response" };
-    }
+    if (!j.access_token) return { ok: false, token: null, note: "No access_token in token response" };
     return { ok: true, token: j.access_token, note: "Got access token" };
   } catch (e) {
-    return {
-      ok: false,
-      token: null,
-      note: redactSecrets(`Token error: ${String(e?.message || e)}`)
-    };
+    return { ok: false, token: null, note: redactSecrets(`Token error: ${String(e?.message || e)}`) };
   }
 }
 
@@ -443,20 +420,12 @@ async function geminiBriefFromVertex({ ticker, headlines, sentimentLabel }) {
       (typeof cand0?.output === "string" ? cand0.output.trim() : "");
 
     if (!brief) {
-      return {
-        ok: false,
-        brief: null,
-        note: "Vertex Gemini returned empty/unrecognized response shape"
-      };
+      return { ok: false, brief: null, note: "Vertex Gemini returned empty/unrecognized response shape" };
     }
 
     return { ok: true, brief, note: `Vertex Gemini generated (${model})` };
   } catch (e) {
-    return {
-      ok: false,
-      brief: null,
-      note: redactSecrets(`Vertex Gemini error: ${String(e?.message || e)}`)
-    };
+    return { ok: false, brief: null, note: redactSecrets(`Vertex Gemini error: ${String(e?.message || e)}`) };
   }
 }
 
@@ -498,16 +467,14 @@ async function geminiBriefFromApiKey({ ticker, headlines, sentimentLabel }) {
   }
 }
 
-// ---------- safe status endpoint ----------
+// ---------- status endpoint ----------
 app.get("/api/ai-status", async (_req, res) => {
   try {
     const sa = readServiceAccountFromEnv();
     const hasCreds = !!sa?.client_email && !!sa?.private_key;
     const projectId = process.env.GOOGLE_CLOUD_PROJECT || sa?.project_id || null;
 
-    const tok = hasCreds
-      ? await getGoogleAccessToken()
-      : { ok: false, token: null, note: "No creds" };
+    const tok = hasCreds ? await getGoogleAccessToken() : { ok: false, token: null, note: "No creds" };
 
     res.json({
       buildId: BUILD_ID,
@@ -519,9 +486,7 @@ app.get("/api/ai-status", async (_req, res) => {
         tokenOk: !!tok.ok,
         note: tok.note
       },
-      aiStudio: {
-        hasApiKey: !!process.env.GEMINI_API_KEY
-      }
+      aiStudio: { hasApiKey: !!process.env.GEMINI_API_KEY }
     });
   } catch (e) {
     res.status(500).json({ error: redactSecrets(String(e?.message || e)) });
@@ -533,17 +498,182 @@ app.post("/api/create-checkout-session", jsonBody, async (req, res) => {
   try {
     const browserId = getOrSetBrowserId(req, res);
 
-    if (!process.env.STRIPE_SECRET_KEY) {
-      return res.status(500).json({ error: "STRIPE_SECRET_KEY not set" });
-    }
-    if (!process.env.STRIPE_PRICE_ID) {
-      return res.status(500).json({ error: "STRIPE_PRICE_ID not set" });
-    }
-    if (!process.env.APP_URL) {
-      return res.status(500).json({ error: "APP_URL not set" });
-    }
+    if (!process.env.STRIPE_SECRET_KEY) return res.status(500).json({ error: "STRIPE_SECRET_KEY not set" });
+    if (!process.env.STRIPE_PRICE_ID) return res.status(500).json({ error: "STRIPE_PRICE_ID not set" });
+    if (!process.env.APP_URL) return res.status(500).json({ error: "APP_URL not set" });
 
     const session = await stripe.checkout.sessions.create({
       mode: "subscription",
       client_reference_id: browserId,
-      line_items: [{ price
+      line_items: [{ price: process.env.STRIPE_PRICE_ID, quantity: 1 }],
+      success_url: `${process.env.APP_URL}/?paid=1`,
+      cancel_url: `${process.env.APP_URL}/?canceled=1`
+    });
+
+    return res.json({ url: session.url });
+  } catch (err) {
+    console.error("create-checkout-session error:", err);
+    return res.status(500).json({ error: "Failed to create checkout session" });
+  }
+});
+
+// ---------- Stripe webhook ----------
+app.post("/api/stripe-webhook", webhookRawBody, async (req, res) => {
+  let event;
+
+  try {
+    const sig = req.headers["stripe-signature"];
+    event = stripe.webhooks.constructEvent(req.body, sig, process.env.STRIPE_WEBHOOK_SECRET);
+  } catch (err) {
+    console.error("Webhook signature verification failed:", err?.message || err);
+    return res.status(400).send("Webhook Error");
+  }
+
+  try {
+    if (event.type === "checkout.session.completed") {
+      const session = event.data.object;
+      const browserId = session.client_reference_id;
+      const customerId = session.customer;
+
+      if (browserId) await kv.set(`ss:paid_browser:${browserId}`, "1");
+      if (customerId) await kv.set(`ss:paid_customer:${customerId}`, "1");
+    }
+
+    return res.json({ received: true });
+  } catch (err) {
+    console.error("Webhook handler error:", err);
+    return res.status(500).send("Webhook handler failed");
+  }
+});
+// ---------- API ----------
+app.get("/api/brief", async (req, res) => {
+  // Always read ticker first (used for cache key + validations)
+  const ticker = String(req.query.ticker || "").trim().toUpperCase();
+  if (!ticker) return res.status(400).json({ error: "Missing ticker. Use ?ticker=AAPL" });
+
+  // Identify browser (cookie)
+  const browserId = getOrSetBrowserId(req, res);
+
+  // If paid, skip free limit (KV errors should NOT break the endpoint)
+  let isPaid = false;
+  try {
+    isPaid = String(await kv.get(`ss:paid_browser:${browserId}`)) === "1";
+  } catch (e) {
+    console.error("KV get (paid) failed:", e?.message || e);
+    isPaid = false;
+  }
+
+  if (!isPaid) {
+    // Free limit: 3 per UTC day (KV-backed)
+    try {
+      const day = todayKeyUTC();
+      const counterKey = `ss:freecount:${day}:${browserId}`;
+
+      // Atomic increment in Redis
+      const used = await kv.incr(counterKey);
+
+      // Set TTL only when key is first created
+      if (used === 1) {
+        await kv.expire(counterKey, 60 * 60 * 24 * 2); // 48h
+      }
+
+      if (used > 3) {
+        // Create a Stripe checkout session immediately and return the URL.
+        // (Frontend must redirect to checkoutUrl)
+        try {
+          if (!process.env.STRIPE_SECRET_KEY) throw new Error("STRIPE_SECRET_KEY not set");
+          if (!process.env.STRIPE_PRICE_ID) throw new Error("STRIPE_PRICE_ID not set");
+          if (!process.env.APP_URL) throw new Error("APP_URL not set");
+
+          const session = await stripe.checkout.sessions.create({
+            mode: "subscription",
+            client_reference_id: browserId,
+            line_items: [{ price: process.env.STRIPE_PRICE_ID, quantity: 1 }],
+            success_url: `${process.env.APP_URL}/?paid=1`,
+            cancel_url: `${process.env.APP_URL}/?canceled=1`
+          });
+
+          return res.status(402).json({
+            paywall: true,
+            checkoutUrl: session.url,
+            message: "Free limit reached (3/day)."
+          });
+        } catch (e) {
+          console.error("Paywall checkout create failed:", e?.message || e);
+          return res.status(402).json({
+            paywall: true,
+            message: "Free limit reached (3/day)."
+          });
+        }
+      }
+    } catch (e) {
+      console.error("KV free-limit failed:", e?.message || e);
+      // If KV is temporarily down, do not block the request.
+    }
+  }
+
+  const now = new Date().toISOString();
+
+  let headlines = [];
+  let sentiment = { label: "Neutral", score: 0 };
+
+  try {
+    const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(
+      `${ticker} stock`
+    )}&hl=en-US&gl=US&ceid=US:en`;
+
+    const xml = await httpsRequestText(rssUrl, { timeoutMs: 15_000 });
+    headlines = extractRssItems(xml, 8);
+
+    const headlineText = headlines.map((h) => h.title).join(" • ");
+    sentiment = simpleSentimentLabel(headlineText);
+  } catch (e) {
+    console.error("RSS fetch failed:", e?.message || e);
+  }
+
+  const topTitles = headlines.slice(0, 4).map((h) => h.title);
+  const fallbackBrief30s =
+    `30-second brief for ${ticker}:\n` +
+    `- Tone: ${sentiment.label} (headline-based)\n` +
+    (topTitles.length ? topTitles.map((t) => `- ${t}`).join("\n") : `- No major headlines found.`);
+
+  // Try Vertex first; if it fails, fall back to API-key Gemini; if that fails, use fallback brief.
+  let gem = await geminiBriefFromVertex({
+    ticker,
+    headlines,
+    sentimentLabel: sentiment.label
+  });
+
+  if (!gem.ok) {
+    const vertexNote = gem.note;
+    const fallback = await geminiBriefFromApiKey({
+      ticker,
+      headlines,
+      sentimentLabel: sentiment.label
+    });
+    gem = fallback.ok ? fallback : { ...fallback, note: vertexNote };
+  }
+
+  const brief30s = gem.ok ? gem.brief : fallbackBrief30s;
+
+  return res.json({
+    buildId: BUILD_ID,
+    ticker,
+    generatedAt: now,
+    brief30s,
+    sentiment,
+    ai: {
+      provider: gem.ok ? (gem.note?.startsWith("Vertex") ? "vertex-gemini" : "gemini") : "none",
+      used: gem.ok,
+      note: gem.note
+    },
+    reddit: {
+      status: "link-only",
+      searchUrl: redditSearchUrl(ticker),
+      note: "Reddit often blocks server-to-server requests (403). This demo provides a reliable Reddit search link."
+    },
+    headlines
+  });
+});
+
+export default app;
